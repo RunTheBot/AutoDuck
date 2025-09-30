@@ -21,9 +21,10 @@ class VolumeState:
 
 
 class AudioDucker:
-    def __init__(self, priority_apps: List[str], duck_volume: float = 0.2):
+    def __init__(self, priority_apps: List[str], duck_volume: float = 0.2, fade_duration: float = 0.5):
         self.priority_apps = {app.lower() for app in priority_apps}
         self.duck_volume = max(0.0, min(1.0, duck_volume))
+        self.fade_duration = fade_duration
         self.volume_states: Dict[int, VolumeState] = {}
         self.running = False
         self.monitor_thread = None
@@ -79,6 +80,40 @@ class AudioDucker:
                     continue
         return False
 
+    def fade_volume(self, session: AudioSession, target_volume: float, fade_time: float = None):
+        """Gradually fade session volume to target level."""
+        if fade_time is None:
+            fade_time = self.fade_duration
+            
+        try:
+            volume_interface = session.SimpleAudioVolume
+            current_volume = volume_interface.GetMasterVolume()
+            
+            # If volumes are very close, just set directly
+            if abs(current_volume - target_volume) < 0.02:
+                volume_interface.SetMasterVolume(target_volume, None)
+                return
+            
+            # Calculate fade parameters
+            steps = max(10, int(fade_time * 20))  # 20 steps per second minimum
+            volume_diff = target_volume - current_volume
+            step_size = volume_diff / steps
+            step_delay = fade_time / steps
+            
+            # Perform gradual fade
+            for i in range(steps):
+                new_volume = current_volume + (step_size * (i + 1))
+                new_volume = max(0.0, min(1.0, new_volume))  # Clamp to valid range
+                volume_interface.SetMasterVolume(new_volume, None)
+                time.sleep(step_delay)
+                
+                # Check if we should stop (app might have closed)
+                if not self.running:
+                    break
+                    
+        except Exception as e:
+            self.logger.error(f"Error fading volume: {e}")
+
     def duck_sessions(self, should_duck: bool):
         for session in self.get_audio_sessions():
             try:
@@ -94,13 +129,25 @@ class AudioDucker:
                     if session_id not in self.volume_states:
                         self.volume_states[session_id] = VolumeState(current_volume)
                         self.logger.info(f"Ducking {process_name}: {current_volume:.2f} -> {self.duck_volume:.2f}")
-                        volume_interface.SetMasterVolume(self.duck_volume, None)
+                        # Use threading for smooth fade without blocking
+                        fade_thread = threading.Thread(
+                            target=self.fade_volume, 
+                            args=(session, self.duck_volume),
+                            daemon=True
+                        )
+                        fade_thread.start()
                         self.volume_states[session_id].is_ducked = True
                 else:
                     if session_id in self.volume_states and self.volume_states[session_id].is_ducked:
                         original = self.volume_states[session_id].original_volume
                         self.logger.info(f"Restoring {process_name}: {current_volume:.2f} -> {original:.2f}")
-                        volume_interface.SetMasterVolume(original, None)
+                        # Use threading for smooth fade without blocking
+                        fade_thread = threading.Thread(
+                            target=self.fade_volume, 
+                            args=(session, original),
+                            daemon=True
+                        )
+                        fade_thread.start()
                         del self.volume_states[session_id]
                         
             except Exception as e:
@@ -155,7 +202,7 @@ def main():
         'chrome.exe',
     ]
     
-    ducker = AudioDucker(priority_apps, duck_volume=0.15)
+    ducker = AudioDucker(priority_apps, duck_volume=0.15, fade_duration=1.5)
     
     try:
         print("AutoDuck - Audio Ducking System")
