@@ -21,7 +21,7 @@ class VolumeState:
 
 
 class AudioDucker:
-    def __init__(self, priority_apps: List[str], duck_volume: float = 0.2, fade_duration: float = 0.5):
+    def __init__(self, priority_apps: List[str], duck_volume: float = 0.2, fade_duration: float = 1):
         self.priority_apps = {app.lower() for app in priority_apps}
         self.duck_volume = max(0.0, min(1.0, duck_volume))
         self.fade_duration = fade_duration
@@ -114,6 +114,16 @@ class AudioDucker:
         except Exception as e:
             self.logger.error(f"Error fading volume: {e}")
 
+    def get_stable_session_id(self, session: AudioSession) -> str:
+        """Get a stable identifier for a session based on process info."""
+        try:
+            if session.Process and session.Process.pid:
+                # Use PID + process name for more stable tracking
+                return f"{session.Process.pid}_{session.Process.name().lower()}"
+        except Exception:
+            pass
+        return str(id(session))  # Fallback to object ID
+
     def duck_sessions(self, should_duck: bool):
         for session in self.get_audio_sessions():
             try:
@@ -121,14 +131,14 @@ class AudioDucker:
                 if not process_name or process_name in self.priority_apps:
                     continue
                 
-                session_id = id(session)
+                session_id = self.get_stable_session_id(session)
                 volume_interface = session.SimpleAudioVolume
                 current_volume = volume_interface.GetMasterVolume()
                 
                 if should_duck:
                     if session_id not in self.volume_states:
                         self.volume_states[session_id] = VolumeState(current_volume)
-                        self.logger.info(f"Ducking {process_name}: {current_volume:.2f} -> {self.duck_volume:.2f}")
+                        self.logger.info(f"Ducking {process_name} (ID: {session_id}): {current_volume:.2f} -> {self.duck_volume:.2f}")
                         # Use threading for smooth fade without blocking
                         fade_thread = threading.Thread(
                             target=self.fade_volume, 
@@ -137,10 +147,11 @@ class AudioDucker:
                         )
                         fade_thread.start()
                         self.volume_states[session_id].is_ducked = True
+                    # else: already ducked, skip
                 else:
                     if session_id in self.volume_states and self.volume_states[session_id].is_ducked:
                         original = self.volume_states[session_id].original_volume
-                        self.logger.info(f"Restoring {process_name}: {current_volume:.2f} -> {original:.2f}")
+                        self.logger.info(f"Restoring {process_name} (ID: {session_id}): {current_volume:.2f} -> {original:.2f}")
                         # Use threading for smooth fade without blocking
                         fade_thread = threading.Thread(
                             target=self.fade_volume, 
@@ -149,6 +160,10 @@ class AudioDucker:
                         )
                         fade_thread.start()
                         del self.volume_states[session_id]
+                    elif session_id in self.volume_states:
+                        self.logger.debug(f"Found {process_name} but not marked as ducked")
+                    else:
+                        self.logger.debug(f"No volume state found for {process_name} (ID: {session_id})")
                         
             except Exception as e:
                 self.logger.error(f"Error processing session: {e}")
@@ -202,7 +217,7 @@ def main():
         'chrome.exe',
     ]
     
-    ducker = AudioDucker(priority_apps, duck_volume=0.15, fade_duration=1.5)
+    ducker = AudioDucker(priority_apps, duck_volume=0.15, fade_duration=0.1)
     
     try:
         print("AutoDuck - Audio Ducking System")
