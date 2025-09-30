@@ -1,0 +1,13 @@
+[project]
+name = "autoduck"
+version = "0.1.0"
+description = "Minimal Windows Audio Ducking System"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "psutil>=7.1.0",
+    "pycaw>=20240210",
+]
+
+[project.scripts]
+autoduck = "main:main"
