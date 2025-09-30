@@ -217,7 +217,7 @@ def main():
         'chrome.exe',
     ]
     
-    ducker = AudioDucker(priority_apps, duck_volume=0.15, fade_duration=0.1)
+    ducker = AudioDucker(priority_apps, duck_volume=0.1, fade_duration=0.1)
     
     try:
         print("AutoDuck - Audio Ducking System")
