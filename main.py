@@ -9,7 +9,7 @@ import logging
 from typing import List, Dict, Optional
 from dataclasses import dataclass
 
-from pycaw.pycaw import AudioUtilities, AudioSession
+from pycaw.pycaw import AudioUtilities, AudioSession, IAudioMeterInformation
 import psutil
 import comtypes
 
@@ -46,15 +46,36 @@ class AudioDucker:
             pass
         return None
 
+    def is_app_playing_audio_by_level(self, session: AudioSession, threshold: float = 0.001) -> bool:
+        """Check if a session is actually playing audio by measuring peak levels."""
+        try:
+            # Get the session's audio meter through the session control
+            session_control = session._ctl
+            if session_control:
+                meter = session_control.QueryInterface(IAudioMeterInformation)
+                if meter:
+                    peak_value = meter.GetPeakValue()
+                    return peak_value > threshold
+        except Exception as e:
+            self.logger.debug(f"Error getting audio meter: {e}")
+        return False
+
     def is_priority_active(self) -> bool:
         for session in self.get_audio_sessions():
             process_name = self.get_process_name(session)
             if process_name in self.priority_apps:
                 try:
+                    # Check if session is not muted and has volume
                     volume = session.SimpleAudioVolume
-                    if not volume.GetMute() and volume.GetMasterVolume() > 0:
+                    if volume.GetMute() or volume.GetMasterVolume() == 0:
+                        continue
+                    
+                    # Check if actually playing audio
+                    if self.is_app_playing_audio_by_level(session):
+                        self.logger.debug(f"Priority app {process_name} is actively playing audio")
                         return True
-                except Exception:
+                except Exception as e:
+                    self.logger.debug(f"Error checking {process_name}: {e}")
                     continue
         return False
 
